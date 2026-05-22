@@ -1,0 +1,71 @@
+# Docker Compose configuration for kompos-app
+# Version: 3.9 – defines the Compose file format
+# This setup isolates the frontend (web) from the database (db) using two separate Docker networks:
+#   * frontend – where the web UI and API are reachable by the user.
+#   * backend  – where the API and PostgreSQL reside, hidden from the public.
+# Security goals:
+#   - The web service never sees the PostgreSQL port; it can only call the API.
+#   - Only the API service is attached to the backend network, giving it exclusive DB access.
+#   - The db service is isolated on the backend network only.
+#   - All services share a common bridge network driver for simplicity.
+
+version: '3.9'
+
+services:
+  # PostgreSQL database – persists data via a named volume and is isolated on the backend network only.
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: barangdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: pass123
+    volumes:
+      # Named volume to persist database files across container restarts.
+      - db-data:/var/lib/postgresql/data
+    networks:
+      - backend
+    # Healthcheck ensures the container is ready before dependent services start.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 10s       # How often to run the check
+      timeout: 5s         # Timeout for each check
+      retries: 5          # Number of consecutive failures before marking unhealthy
+      start_period: 5s    # Initial startup period before checks begin
+
+  # Flask API – bridges the frontend and backend networks, providing DB access and serving the web UI.
+  api:
+    build: ./api
+    environment:
+      - DATABASE_URL=postgresql://postgres:pass123@db:5432/barangdb
+    depends_on:
+      db:
+        condition: service_healthy  # Wait until the PostgreSQL container passes its healthcheck
+    networks:
+      # Connected to both networks so the web UI can reach it, and it can reach the DB.
+      - frontend
+      - backend
+
+  # Flask web frontend – only on the frontend network, exposing port 8000 to the host.
+  web:
+    build: ./web
+    ports:
+      # Expose Flask web app on host port 8000 (container port 5000).
+      - "8000:5000"
+    environment:
+      - API_URL=http://api:8080
+    depends_on:
+      - api
+    networks:
+      - frontend
+
+volumes:
+  # Persistent storage for PostgreSQL data.
+  db-data:
+
+networks:
+  # Frontend network – accessible by web and api services.
+  frontend:
+    driver: bridge
+  # Backend network – accessible by api and db services only.
+  backend:
+    driver: bridge
